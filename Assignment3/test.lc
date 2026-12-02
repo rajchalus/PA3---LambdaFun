@@ -1,8 +1,2 @@
-/*
-Here you can put a program to test the interpreter.
-Outside the comments only one program is allowed.
-*/
-
-// (\x.x)a
-
+// Starter example: the result is b.
 (\x.\y.y) a b
