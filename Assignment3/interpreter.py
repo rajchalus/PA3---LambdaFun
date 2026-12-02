@@ -1,23 +1,20 @@
-import sys
-from lark import Lark, Transformer, Tree
-import lark
 import os
+import sys
+from lark import Lark, Transformer
 
-#print(f"Python version: {sys.version}")
-#print(f"Lark version: {lark.__version__}")
 
-#  run/execute/interpret source code
 def interpret(source_code):
     cst = parser.parse(source_code)
     ast = LambdaCalculusTransformer().transform(cst)
-    result_ast = evaluate(ast)
-    result = linearize(result_ast)
-    return result
+    result_ast = evaluate_list(ast)
+    return linearize(result_ast)
 
-# convert concrete syntax to CST
-parser = Lark(open("grammar.lark").read(), parser='lalr')
 
-# convert CST to AST
+grammar_path = os.path.join(os.path.dirname(__file__), "grammar.lark")
+with open(grammar_path) as grammar_file:
+    parser = Lark(grammar_file.read(), parser='lalr')
+
+
 class LambdaCalculusTransformer(Transformer):
     def lam(self, args):
         name, body = args
@@ -33,87 +30,231 @@ class LambdaCalculusTransformer(Transformer):
     def NAME(self, token):
         return str(token)
 
-# reduce AST to normal form
-def evaluate(tree):
-    if tree[0] == 'app':
-        e1 = evaluate(tree[1])
-        if e1[0] == 'lam':
-            body = e1[2]
-            name = e1[1]
-            arg = tree[2]
-            rhs = substitute(body, name, arg)
-            result = evaluate(rhs)
-            pass
-        else:
-            result = ('app', e1, tree[2])
-            pass
-    else:
-        result = tree
-        pass
-    return result
+    def plus(self, args):
+        return ('plus', *args)
 
-# generate a fresh name 
-# needed eg for \y.x [y/x] --> \z.y where z is a fresh name)
+    def minus(self, args):
+        return ('minus', *args)
+
+    def times(self, args):
+        return ('times', *args)
+
+    def neg(self, args):
+        return ('neg', *args)
+
+    def num(self, args):
+        return ('num', float(args[0]))
+
+    def conditional(self, args):
+        return ('conditional', *args)
+
+    def let(self, args):
+        return ('let', *args)
+
+    def rec(self, args):
+        return ('rec', *args)
+
+    def fix(self, args):
+        return ('fix', *args)
+
+    def leq(self, args):
+        return ('leq', *args)
+
+    def eq(self, args):
+        return ('eq', *args)
+
+    def prog(self, args):
+        return ('prog', *args)
+
+    def hd(self, args):
+        return ('hd', *args)
+
+    def tl(self, args):
+        return ('tl', *args)
+
+    def nil(self, args):
+        return ('nil', *args)
+
+    def cons(self, args):
+        return ('cons', *args)
+
+
+def evaluate(tree):
+    kind = tree[0]
+    if kind == 'app':
+        function = evaluate(tree[1])
+        if function[0] == 'lam':
+            # Substitute first because the argument might be unused.
+            return evaluate(substitute(function[2], function[1], tree[2]))
+        return ('app', function, tree[2])
+    elif kind == 'let':
+        return evaluate(substitute(tree[3], tree[1], tree[2]))
+    elif kind == 'rec':
+        recursive_value = ('fix', ('lam', tree[1], tree[2]))
+        return evaluate(substitute(tree[3], tree[1], recursive_value))
+    elif kind == 'fix':
+        function = evaluate(tree[1])
+        if function[0] == 'lam':
+            return evaluate(('app', function, ('fix', function)))
+        return ('fix', function)
+    elif kind == 'conditional':
+        condition = evaluate(tree[1])
+        if condition[0] == 'num':
+            return evaluate(tree[2] if condition[1] else tree[3])
+        return ('conditional', condition, tree[2], tree[3])
+    elif kind in ('leq', 'eq'):
+        left = evaluate_list(tree[1])
+        right = evaluate_list(tree[2])
+        if kind == 'eq':
+            return ('num', float(left == right))
+        if left[0] == right[0] == 'num':
+            return ('num', float(left[1] <= right[1]))
+        return (kind, left, right)
+    elif kind in ('plus', 'minus', 'times'):
+        left = evaluate(tree[1])
+        right = evaluate(tree[2])
+        if left[0] == right[0] == 'num':
+            if kind == 'plus':
+                return ('num', left[1] + right[1])
+            elif kind == 'minus':
+                return ('num', left[1] - right[1])
+            return ('num', left[1] * right[1])
+        return (kind, left, right)
+    elif kind == 'neg':
+        value = evaluate(tree[1])
+        if value[0] == 'num':
+            return ('num', -value[1])
+        return ('neg', value)
+    elif kind == 'prog':
+        return ('prog', evaluate_list(tree[1]), evaluate_list(tree[2]))
+    elif kind in ('hd', 'tl'):
+        value = evaluate(tree[1])
+        if value[0] == 'cons':
+            return evaluate(value[1] if kind == 'hd' else value[2])
+        return (kind, value)
+    elif kind in ('var', 'lam', 'num', 'nil', 'cons'):
+        return tree
+    raise ValueError('Unknown tree', tree)
+
+
+def evaluate_list(tree):
+    # Keep list fields lazy until the result is printed or compared.
+    tree = evaluate(tree)
+    if tree[0] == 'cons':
+        return ('cons', evaluate_list(tree[1]), evaluate_list(tree[2]))
+    return tree
+
+
 class NameGenerator:
     def __init__(self):
         self.counter = 0
 
     def generate(self):
         self.counter += 1
-        # user defined names start with lower case (see the grammar), thus 'Var' is fresh
+        # Input names cannot start with uppercase letters.
         return 'Var' + str(self.counter)
+
 
 name_generator = NameGenerator()
 
-# for beta reduction (capture-avoiding substitution)
-# 'replacement' for 'name' in 'tree'
-def substitute(tree, name, replacement):
-    # tree [replacement/name] = tree with all instances of 'name' replaced by 'replacement'
+
+def free_variables(tree):
     if tree[0] == 'var':
-        if tree[1] == name:
-            return replacement # n [r/n] --> r
-        else:
-            return tree # x [r/n] --> x
+        return {tree[1]}
+    elif tree[0] in ('num', 'nil'):
+        return set()
     elif tree[0] == 'lam':
-        if tree[1] == name:
-            return tree # \n.e [r/n] --> \n.e
-        else:
+        return free_variables(tree[2]) - {tree[1]}
+    elif tree[0] in ('let', 'rec'):
+        name, value, body = tree[1:]
+        value_variables = free_variables(value)
+        if tree[0] == 'rec':
+            value_variables -= {name}
+        return value_variables | (free_variables(body) - {name})
+    result = set()
+    for child in tree[1:]:
+        result.update(free_variables(child))
+    return result
+
+
+def substitute(tree, name, replacement):
+    kind = tree[0]
+    if kind == 'var':
+        return replacement if tree[1] == name else tree
+    elif kind in ('num', 'nil'):
+        return tree
+    elif kind == 'lam':
+        parameter, body = tree[1:]
+        if parameter == name or name not in free_variables(body):
+            return tree
+        if parameter in free_variables(replacement):
             fresh_name = name_generator.generate()
-            return ('lam', fresh_name, substitute(substitute(tree[2], tree[1], ('var', fresh_name)), name, replacement))
-            # \x.e [r/n] --> (\fresh.(e[fresh/x])) [r/n]
-    elif tree[0] == 'app':
-        return ('app', substitute(tree[1], name, replacement), substitute(tree[2], name, replacement))
-    else:
-        raise Exception('Unknown tree', tree)
+            body = substitute(body, parameter, ('var', fresh_name))
+            parameter = fresh_name
+        return ('lam', parameter, substitute(body, name, replacement))
+    elif kind in ('let', 'rec'):
+        parameter, value, body = tree[1:]
+        if kind == 'let':
+            value = substitute(value, name, replacement)
+        if parameter == name:
+            return (kind, parameter, value, body)
+        if parameter in free_variables(replacement):
+            fresh_name = name_generator.generate()
+            body = substitute(body, parameter, ('var', fresh_name))
+            if kind == 'rec':
+                value = substitute(value, parameter, ('var', fresh_name))
+            parameter = fresh_name
+        if kind == 'rec':
+            value = substitute(value, name, replacement)
+        return (kind, parameter, value, substitute(body, name, replacement))
+    elif kind in ('app', 'plus', 'minus', 'times', 'neg',
+                  'conditional', 'fix', 'leq', 'eq', 'prog', 'cons', 'hd', 'tl'):
+        return (kind, *(substitute(child, name, replacement) for child in tree[1:]))
+    raise ValueError('Unknown tree', tree)
+
 
 def linearize(ast):
-    if ast[0] == 'var':
+    kind = ast[0]
+    if kind == 'var':
         return ast[1]
-    elif ast[0] == 'lam':
+    elif kind == 'num':
+        return str(ast[1])
+    elif kind == 'lam':
         return "(" + "\\" + ast[1] + "." + linearize(ast[2]) + ")"
-    elif ast[0] == 'app':
+    elif kind == 'app':
         return "(" + linearize(ast[1]) + " " + linearize(ast[2]) + ")"
-    else:
-        return ast
+    elif kind in ('plus', 'minus', 'times', 'leq', 'eq', 'cons'):
+        symbol = {'plus': '+', 'minus': '-', 'times': '*', 'leq': '<=', 'eq': '==', 'cons': ':'}[kind]
+        return "(" + linearize(ast[1]) + " " + symbol + " " + linearize(ast[2]) + ")"
+    elif kind == 'neg':
+        return "(-" + linearize(ast[1]) + ")"
+    elif kind == 'conditional':
+        return "(if " + linearize(ast[1]) + " then " + linearize(ast[2]) + " else " + linearize(ast[3]) + ")"
+    elif kind in ('let', 'rec'):
+        keyword = 'let' if kind == 'let' else 'letrec'
+        return "(" + keyword + " " + ast[1] + " = " + linearize(ast[2]) + " in " + linearize(ast[3]) + ")"
+    elif kind in ('fix', 'hd', 'tl'):
+        return "(" + kind + " " + linearize(ast[1]) + ")"
+    elif kind == 'nil':
+        return '#'
+    elif kind == 'prog':
+        return linearize(ast[1]) + " ;; " + linearize(ast[2])
+    raise ValueError('Unknown tree', ast)
+
 
 def main():
-    import sys
     if len(sys.argv) != 2:
-        #print("Usage: python interpreter.py <filename or expression>", file=sys.stderr)
         sys.exit(1)
 
     input_arg = sys.argv[1]
-
     if os.path.isfile(input_arg):
-        # If the input is a valid file path, read from the file
-        with open(input_arg, 'r') as file:
+        with open(input_arg) as file:
             expression = file.read()
     else:
-        # Otherwise, treat the input as a direct expression
         expression = input_arg
 
-    result = interpret(expression)
-    print(f"\033[95m{result}\033[0m")
+    print(interpret(expression))
+
 
 if __name__ == "__main__":
     main()

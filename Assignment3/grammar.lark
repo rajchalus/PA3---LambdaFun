@@ -1,17 +1,37 @@
-?start: exp
+?start: start ";;" exp             -> prog
+      | exp
 
 ?exp: "\\" NAME "." exp             -> lam
-      | exp1            
-?exp1: exp1 exp2                    -> app
-      | exp2
-?exp2: NAME                         -> var
-      | "(" exp ")"
+    | "if" exp "then" exp "else" exp -> conditional
+    | "let" NAME "=" exp "in" exp    -> let
+    | "letrec" NAME "=" exp "in" exp -> rec
+    | comparison
+?comparison: comparison "<=" sum    -> leq
+           | comparison "==" sum    -> eq
+           | sum
+?sum: sum "+" product               -> plus
+    | sum "-" product               -> minus
+    | product
+?product: product "*" unary         -> times
+        | unary
+?unary: "-" unary                   -> neg
+      | application
+?application: application item      -> app
+            | item
+?item: "fix" item                   -> fix
+     | "hd" item                    -> hd
+     | "tl" item                    -> tl
+     | cons
+?cons: atom ":" item                -> cons
+     | atom
+?atom: "#"                          -> nil
+     | NAME                         -> var
+     | NUMBER                       -> num
+     | "(" exp ")"
 
-NAME: /[a-z_][a-zA-Z0-9_]*/         
+NAME: /(?!if\b|then\b|else\b|let\b|letrec\b|in\b|fix\b|hd\b|tl\b)[a-z_][a-zA-Z0-9_]*/
 %import common.NUMBER
-
 %import common.WS
 %ignore WS
-
-%ignore /\/\/[^\n]*/  
-%ignore /\/\*[\s\S]*?\*\//  
+%ignore /\/\/[^\n]*/
+%ignore /\/\*[\s\S]*?\*\//
